@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deadlock-forecast"
+version = "0.1.0"
+description = "Deadlock replay preprocessing and causal ST A2 training"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "torch==2.10.0",
+    "numpy==2.4.6",
+    "polars==2.2.0",
+    "scikit-learn==1.9.1",
+]
+
+[project.optional-dependencies]
+replay = ["boon-deadlock==0.20.0"]
+
+[project.scripts]
+deadlock-forecast = "deadlock_forecast.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
