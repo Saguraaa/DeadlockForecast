@@ -110,6 +110,7 @@ def pair_segments(hits: pl.DataFrame, kills: KillIndex, rules: GankRules) -> lis
         for tick, rows in groupby(entries, key=lambda row: row[2]):
             rows = list(rows)
             time = rows[0][3]
+            # 同一对英雄的双向伤害归入同一交战段。长时间中断或任一方死亡后，下一次接触另起一段。
             if segment.hits and (
                 time - segment.last.second > rules.pair_gap_s
                 or kills.died_between(a, segment.last.tick, tick)
@@ -356,6 +357,7 @@ def _label_group(
         attacker = opening.hit.attacker
         first_hit_s.setdefault(attacker, opening.hit.second)
         incoming = [hit for hit in opening.segment.hits if hit.victim == victim]
+        # 按每名进攻者自己的首击开始计算短期伤害，避免后续拉锯战放大最初威胁。
         burst = [
             hit for hit in incoming if hit.second <= first_hit_s[attacker] + rules.threat_window_s
         ]
@@ -378,6 +380,7 @@ def _label_group(
         state is not None and amount >= state.max_health * rules.contributor_ratio
         for amount in pressure.values()
     )
+    # 高伤害可直接确认威胁。多人有效参与、目标濒危或击杀归因明确时，可降低所需伤害比例。
     threat = pressure_ratio is not None and (
         pressure_ratio >= rules.threat_ratio
         or (contributors >= 2 and pressure_ratio >= rules.group_threat_ratio)

@@ -23,6 +23,7 @@ def from_demo(path):
     demo = Demo(str(path), preload=False)
     match = int(demo.match_id)
     roster = read_roster(demo)
+    # 用比赛时钟对齐不同来源。兵线按整秒读取，英雄状态和小地图按半秒采样。
     clock = sample_seconds(demo)
     ticks = sample_ticks(demo)
 
@@ -47,11 +48,13 @@ def from_demo(path):
     attacker = pl.col("attacker_hero_id").replace_strict(teams, default=None)
     victim = pl.col("victim_hero_id").replace_strict(teams, default=None)
     hits = timed(damage.filter((attacker != victim) & (pl.col("damage") > 0)))
+    # 先生成各玩家可见的输入，再用完整交战记录确定离线标签。
     frames = build_frames(roster, states, icons, waves, buildings, economy=economy, kills=kills)
     frames["match_id"] = np.array(match)
     frames.update(build_camp_features(demo.neutrals, damage, ticks))
     times = frames["times"]
     positions = _decision_frames(times)
+    # 仅为整秒时仍存活且自身坐标有效的玩家建立候选决策，后续再检查交战与观测完整性。
     windows = (
         pl.DataFrame({"frame_index": positions, "decision_s": times[positions].astype(np.int64)})
         .join(
@@ -83,6 +86,7 @@ def write_tables(folder, training, validation, epochs):
     ):
         raise ValueError("Need eligible Ganks and negatives in both splits. Add more replays.")
     cohorts = dict.fromkeys(training["match_id"].unique(), "public")
+    # 每轮重新抽样。若任一分层缺负例，停止生成，避免改变预定的正负比例。
     for epoch in range(epochs):
         rows, stats = sample(training, epoch)
         shortages = [group for group in stats if group["deficit"]]
@@ -92,6 +96,7 @@ def write_tables(folder, training, validation, epochs):
         check_epoch(table, n_events=n_events, n_pos=n_pos)
         table.write_parquet(folder / f"train_{epoch:02}.parquet")
 
+    # 验证集保留所有合格决策，按原始正负比例评估模型在自然窗口上的排序能力。
     natural = (
         validation.with_columns(
             pl.lit("public").alias("cohort"),
@@ -114,6 +119,7 @@ def prepare(args):
             raise ValueError(f"No .dem files in {directory}")
         for i, path in enumerate(paths, start=1):
             match, frames, states, pool = from_demo(path)
+            # 按比赛编号隔离训练与验证。同场不同玩家可能见到同一次交战，不能分别划到两组。
             if match <= 0 or match in matches:
                 raise ValueError("Invalid or duplicate match in train/validation inputs")
             matches[match] = split
@@ -122,6 +128,7 @@ def prepare(args):
             targets = args.out / "boon" / "public" / str(match)
             features.mkdir(parents=True)
             targets.mkdir(parents=True)
+            # 将公开观测和位置监督分开保存。A2 微调只需读取观测和带标签的决策表。
             np.savez_compressed(features / "frames.npz", **frames)
             states.write_parquet(targets / "states.parquet")
             print(f"{split} {i}/{len(paths)}: {len(pool)} eligible decisions", flush=True)

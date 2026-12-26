@@ -50,6 +50,7 @@ def _load_frames(root: Path, match: int, cohort: str) -> dict[str, np.ndarray]:
         np.count_nonzero(frames["team_nums"] == team) == _HEROES_PER_TEAM for team in (2, 3)
     ):
         raise ValueError("Expected six distinct heroes per team")
+    # 档案按 [时间, 观察者, 目标, 特征] 排列。任一敌方血量或经济字段可用都意味着信息泄漏。
     enemy = frames["team_nums"][:, None] != frames["team_nums"][None, :]
     if frames["hero_mask"][:, enemy, 2:4].any():
         raise ValueError("Enemy health and economy must be masked")
@@ -89,6 +90,7 @@ def _hero_layers(
     visible = heroes[:, 6:, _VISIBLE] == 1
     own_known = dead[:, :6] | located[:, :6]
     vis_known = dead[:, 6:] | mask[:, 6:, _VISIBLE]
+    # 通道索引 8、9、10 分别统计己方、可见敌人和敌方旧点。死亡目标不进入任何一层。
     for layer, positions, location, present, known in (
         (8, xy[:, :6], located[:, :6], own_alive, own_known),
         (9, xy[:, 6:], located[:, 6:], enemy_alive & visible, vis_known),
@@ -98,6 +100,7 @@ def _hero_layers(
         valid[:, layer] = (known & (~present | location)).any(axis=1)
         frame, slot = np.nonzero(known & present & location)
         col, row = np.floor(_projection(positions[frame, slot]) + 0.5).astype(np.intp).T
+        # 同格可能有多名英雄。按格累加人数，不能用二值占位覆盖。
         np.add.at(
             grid[:, layer], (frame, row.clip(0, GRID_SIZE - 1), col.clip(0, GRID_SIZE - 1)), 1
         )
@@ -111,6 +114,7 @@ def _observation(
 ) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
     window = slice_window(frames, hero_id, frame)
     ids = window["hero_ids"]
+    # 分别按英雄编号固定两队槽位。排序前第 0 位是观察者，排序后用 observer_index 找回。
     order = np.r_[np.argsort(ids[:6]), 6 + np.argsort(ids[6:])]
     source = window["source_frame_indices"]
     frame_mask = source >= 0
@@ -119,6 +123,7 @@ def _observation(
     mask = np.zeros_like(heroes, dtype=bool)
     heroes[..., :-1] = window["heroes"][:, order]
     mask[..., :-1] = window["hero_mask"][:, order]
+    # 把相对观察者的位移还原为本方视角的地图坐标。观察者位置未知时无法定位目标。
     xy = heroes[..., :2] + window["globals"][:, None, :2]
     location = mask[..., :2].all(axis=-1) & window["global_mask"][:, None, :2].all(axis=-1)
     mask[..., :2] = location[..., None]
@@ -154,6 +159,7 @@ class _Trajectories:
 
     def __init__(self, path: Path, frames: dict[str, np.ndarray]):
         ids = frames["hero_ids"]
+        # 回放中的真实坐标仅构造位置监督。编码器输入始终来自观察者能获得的窗口。
         states = pl.read_parquet(path, columns=["match_s", "hero_id", "x", "y", "is_alive"]).filter(
             pl.col("hero_id").is_in(ids.tolist()) & pl.col("match_s").is_finite()
         )
@@ -183,6 +189,7 @@ class _Trajectories:
         )
 
     def targets(self, anchor_times, enemy_ids, team, sample):
+        # 以末 10 帧为预测起点，为每个敌人建立 5 个时距的标签和对应有效掩码。
         known = sample["hero_mask"][-_ANCHORS:, 6:, _VISIBLE]
         visible = known & (sample["heroes"][-_ANCHORS:, 6:, _VISIBLE] == 1)
         xy = np.zeros((_ANCHORS, _HEROES_PER_TEAM, len(HORIZONS), 2), dtype=np.float32)
@@ -197,9 +204,11 @@ class _Trajectories:
             # Do not bridge a missing sample, death, or ambiguous off-cadence state.
             valid[:, 1:] &= (np.diff(index, axis=1) == 1)[..., None]
             valid[:, 1:] &= (np.diff(self.public_index[safe], axis=1) == 1)[..., None]
+            # 从起点逐步检查到目标时刻，中途只要死亡或缺帧，该起点更远的标签也全部失效。
             connected = np.logical_and.accumulate(valid, axis=1)[:, steps].transpose(0, 2, 1)
             positions = self.xy[safe[:, steps, None], slots].transpose(0, 2, 1, 3)
             mask = connected & known[..., None]
+            # 时距 0 只推断看不见的敌人，避免网络通过复制当前可见坐标完成任务。
             mask[..., 0] &= ~visible
             xy = np.where(mask[..., None], _projection(positions * (-1 if team == 3 else 1)), 0)
         return {"target_xy": xy, "target_mask": mask, "visible": visible}
@@ -247,6 +256,7 @@ class PretrainDataset(IterableDataset):
         cohort = self._games[match]
         frames = _load_frames(self._root, match, cohort)
         times = frames["times"]
+        # 先留足 60 帧历史，再每隔 5 秒选取窗口终点，降低相邻训练样本的重叠。
         first = times[0] + (WINDOW_FRAMES - 1) * FRAME_SECONDS
         cutoffs = np.arange(
             np.ceil((first - _TIME_ATOL) / _STRIDE_SECONDS) * _STRIDE_SECONDS,
@@ -259,6 +269,7 @@ class PretrainDataset(IterableDataset):
         labels = _Trajectories(self._root / "boon" / cohort / str(match) / "states.parquet", frames)
         rng = np.random.default_rng([self._seed, self._epoch, match])
         for frame in ends[ends >= 0]:
+            # 每个终点从双方各抽一名观察者。种子包含场次与轮号，便于重现不同轮的视角。
             for team in (2, 3):
                 roster = np.sort(frames["hero_ids"][frames["team_nums"] == team])
                 observer = int(rng.choice(roster))

@@ -46,6 +46,7 @@ def phase_change(buildings):
             walkers[team].append(t if t is not None else np.inf)
     if any(len(x) != 3 for x in walkers.values()):
         raise ValueError("Expected three walkers per team")
+    # 两条不同路线都已有守卫被毁后进入中期，守卫变化延迟一秒生效。任一队失去全部四足后进入后期。
     return (sorted(lanes.values()) + [np.inf, np.inf])[1], min(max(x) for x in walkers.values())
 
 
@@ -62,6 +63,7 @@ def invalid_frames(states, end):
     valid = np.zeros(len(a), bool)
     valid[ticks] = states["is_alive"].fill_null(False).to_numpy()
     valid &= np.isfinite(a).all(axis=1) & (a[:, 2] > 0)
+    # 存活时坐标和血量连续 120 秒完全不变视为异常片段，避免把停滞状态当成普通负例。
     still = valid[1:] & valid[:-1] & (a[1:] == a[:-1]).all(axis=1)
     changes = np.flatnonzero(np.diff(np.r_[False, still, False]))
     freeze = np.zeros(len(a), bool)
@@ -201,6 +203,7 @@ def audit_deaths(mid, hero, t, frames, life, stuck, deaths, history, blocked, te
                 reason = "state_gap_or_freeze"
             else:
                 reason = source_check(sec, death, recent, teams, lanes, deaths, history)
+            # 死亡本身不能证明突袭。所有来源均可由持续交战、同线对抗或已有团战解释时才接纳为负例。
             ok = all(x in ("continuation", "lane", "existing_fight") for x in reason.split("+"))
             active = any(sec - 8 <= x[0] < sec for x in recent)
             yield (
@@ -221,12 +224,14 @@ def audit_deaths(mid, hero, t, frames, life, stuck, deaths, history, blocked, te
 
 def eligibility(t, life, stuck, events):
     """Assign the earliest eligible Gank, excluding every unresolved contact from negatives."""
+    # 把决策秒数转为半秒下标，利用前缀和检查历史及预测区间内是否存在缺行、死亡或停滞。
     step = 2 * t
     usable = (stuck[step + 61] == stuck[step - 59]) & (life[step + 1] == life[step])
     negative = usable & (life[step + 61] == life[step])
     positive = np.full(len(t), -1, dtype=int)
     lead = np.zeros(len(t))
     for j, (s, e, label, _) in enumerate(events):
+        # 未决交战也要排除出负例池。只有确认的突袭才可标正，预测区间为 (t, t+30]。
         negative &= (t > e) | (t + 30 < s)
         if label != "gank":
             continue
@@ -234,6 +239,7 @@ def eligibility(t, life, stuck, events):
         if hi <= lo:
             continue
         idx = np.arange(lo, hi)
+        # 按首击时间从早到晚分配标签，同一决策只关联当前生命内最早的一次合格突袭。
         idx = idx[usable[idx] & (positive[idx] == -1) & (life[ceil(2 * s)] == life[step[idx]])]
         positive[idx] = j
         lead[idx] = s - t[idx]
@@ -284,6 +290,7 @@ def extract(mid, inputs, windows):
         use, pos, lead = eligibility(t, life, stuck, ev)
         if not use.any():
             continue
+        # 只统计决策前 8 秒内的交战。该状态和比赛进程一起用于负例分层。
         active = np.searchsorted(combat[h], t) > np.searchsorted(combat[h], t - 8)
         batches.append(
             pl.DataFrame(
@@ -309,6 +316,7 @@ def extract(mid, inputs, windows):
     live = data.filter(pl.col("lead_group") == 0).join(
         audit, on=KEY, how="anti", maintain_order="left"
     )
+    # 用审核通过的普通死亡补回负例，无法解释的助攻或增援仍然排除。
     ordinary = (
         audit.filter("eligible")
         .with_columns(
@@ -332,6 +340,7 @@ def extract(mid, inputs, windows):
 def _decision_frames(times):
     if times.ndim != 1 or not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
         raise ValueError("Expected strictly increasing, finite replay times")
+    # 整秒决策必须同时具备 60 帧历史和完整的未来 30 秒，避免将比赛结束后的未知结果判为安全。
     past = HISTORY_FRAMES - 1
     future = FPS * MAX_LEAD_S
     indices = np.arange(past, len(times) - future)

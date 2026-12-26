@@ -37,11 +37,13 @@ def split_rows(path: Path):
 
 
 def scope_for(train, validation):
+    # 把比赛划分的指纹和观测版本一起写入检查点，微调与验证时据此核对数据来源。
     data = pl.concat([train, validation]).write_csv().encode()
     return {**CONTRACT, "inputs_sha256": hashlib.sha256(data).hexdigest()}
 
 
 def decisions(path: Path, split: str, games: pl.DataFrame) -> pl.DataFrame:
+    # 读取决策键、标签和必要权重。距首击的时间等事后信息只用于抽样，不作为网络输入。
     columns = [*SCORE_KEYS, "decision_s", "cohort", "split", LABEL]
     if split == "train":
         columns.append("loss_weight")
@@ -59,6 +61,7 @@ def decisions(path: Path, split: str, games: pl.DataFrame) -> pl.DataFrame:
         or set(rows["split"]) != {split}
     ):
         raise ValueError(f"Invalid {split} keys, clock or binary labels in {path.name}")
+    # 单轮抽样可能跳过部分训练比赛，验证表则必须覆盖清单中的每场验证比赛。
     actual = set(rows.select("match_id", "cohort").unique().iter_rows())
     expected = set(games.select("match_id", "cohort").iter_rows())
     if not actual <= expected or (split == "validation" and actual != expected):

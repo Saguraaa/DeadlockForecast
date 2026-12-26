@@ -15,13 +15,16 @@ STAGES = ["fewer_than_two_lanes", "two_or_more_lanes", "one_team_lost_all_walker
 def sample(pool, epoch):
     rng = np.random.default_rng(np.random.SeedSequence([SEED, epoch]))
     p = pool.filter(pl.col("lead_group") > 0)
+    # 按提前量划分 (0,10]、(10,20]、(20,30] 秒，每次突袭在每个非空区间随机保留一条。
     p = p[rng.permutation(len(p))].unique(
         ["event_id", "lead_group"], keep="first", maintain_order=True
     )
+    # 每个事件的总权重先设为 1，避免可用时间较长的事件对梯度贡献过大。
     p = p.with_columns((1 / pl.len().over("event_id")).alias("event_weight"))
     used = defaultdict(set)
     stats = []
     tables = [p]
+    # 按比赛阶段和近期交战状态分成六组。各组抽取两倍负例，无需为每个正例单独配对。
     for stage, combat in GROUPS:
         pick = (pl.col("stage") == stage) & (pl.col("in_combat") == combat)
         ps = p.filter(pick)
@@ -32,6 +35,7 @@ def sample(pool, epoch):
         for i in rng.permutation(len(ns)):
             if len(take) >= target:
                 break
+            # 同场同一英雄的负例至少间隔 30 秒。跨分组共享已选时刻，避免重复利用相邻窗口。
             times = used[mid[i], h[i]]
             if all(abs(t[i] - s) >= 30 for s in times):
                 take.append(int(i))
@@ -59,6 +63,7 @@ def sample(pool, epoch):
 
 def training_table(rows, cohorts, *, event_scale):
     """Each event has unit mass before normalizing to a mean loss weight of one."""
+    # 乘以正例数与事件数之比，让正例平均权重回到 1，负例仍按每条 1 计算。
     pos = pl.col("lead_group") > 0
     return rows.with_columns(
         pl.col("match_id").replace_strict(cohorts, return_dtype=pl.String).alias("cohort"),
@@ -72,6 +77,7 @@ def training_table(rows, cohorts, *, event_scale):
 def check_epoch(table, *, n_events, n_pos):
     pos = table.filter(pl.col(LABEL) == 1)
     neg = table.filter(pl.col(LABEL) == 0)
+    # 同时校验事件等权、分层内 1∶2 的正负比例和负例间隔，防止抽样偏差进入训练。
     event_mass = pos.group_by("event_id").agg(pl.col("event_weight", "loss_weight").sum())
     gap = (
         neg.sort("decision_s")

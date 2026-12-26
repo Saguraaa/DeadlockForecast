@@ -30,6 +30,7 @@ _ROUTES = {
 
 
 def _project_onto_route(points: np.ndarray, route: Sequence[tuple[float, float]]) -> np.ndarray:
+    # 把小兵投影到最近的路线线段，以沿路距离占整条路线的比例表示推进程度。
     vertices = np.asarray(route, dtype=np.float64)
     segments = np.diff(vertices, axis=0)
     lengths = np.linalg.norm(segments, axis=1)
@@ -60,6 +61,7 @@ def _wave_progress(
     samples = []
     for start, stop in pairwise(boundaries):
         positions = np.sort(progress[start:stop])
+        # 至少两名小兵相互接近才算一波兵。用最靠前一组的中位位置，减小单个离群点的影响。
         pairs = np.flatnonzero(np.diff(positions) <= pack_span)
         if not pairs.size:
             continue
@@ -72,6 +74,7 @@ def _wave_progress(
     valid = np.zeros(len(times), dtype=bool)
     if samples:
         sample_times = np.asarray(sample_times)
+        # 半秒帧只能沿用此前的兵线观测，超过时效就清除对应有效标记。
         index = np.searchsorted(sample_times, times, side="right") - 1
         candidate = index.clip(min=0)
         valid = (index >= 0) & (times - sample_times[candidate] <= _MAX_WAVE_AGE_S)
@@ -122,6 +125,7 @@ def build_lane_features(
                 elif not np.isfinite(destroyed):
                     continue
                 elif kind == "guardian":
+                    # 守卫只有整秒级摧毁时间，等这一秒结束再置为已摧毁，避免提前暴露结果。
                     alive = times < destroyed + 1
                     known = np.ones(len(times), dtype=bool)
                 else:

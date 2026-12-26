@@ -37,6 +37,7 @@ def _life_clock(times, hero_ids, alive, known, kills):
         for when, victim in kills.select("match_s", "victim_hero_id").iter_rows():
             if victim not in slots or when is None or not np.isfinite(when):
                 continue
+            # 击杀只从不早于事件时刻的首帧生效。缺行不会产生死亡，已确认死亡则保留到重新确认存活。
             frame = np.searchsorted(times, when)
             if frame < len(times):
                 killed[frame, slots[victim]] = True
@@ -64,6 +65,7 @@ def apply_public_life(times, hero_ids, teams, heroes, valid, self_xy, self_mask,
     slots = np.arange(len(hero_ids))
     known = valid[:, slots, slots, _ALIVE]
     alive = heroes[:, slots, slots, _ALIVE]
+    # 把双方公开的生死状态同步给所有观察者，血量和经济仍按各自阵营隔离。
     dead, spawn = _life_clock(times, hero_ids, alive, known, kills)
     heroes[..., _ALIVE] = ((alive == 1) & known & ~dead)[:, None, :]
     valid[..., _ALIVE] = (known | dead)[:, None, :]
@@ -91,6 +93,7 @@ def apply_public_life(times, hero_ids, teams, heroes, valid, self_xy, self_mask,
                 heroes[:, observer, opponents, _AGE] <= since_sight[:, opponents]
             )
             fresh = np.where(visible, sightings[:, opponents], recent)
+            # 重生后须先有本次生命的有效露头记录，才能重新使用最后可见位置与消失时长。
             allowed = (current < 0) | ((sight[:, opponents] >= current) & fresh)
             valid[:, observer, opponents, :2] &= allowed[..., None]
             valid[:, observer, opponents, _AGE] &= allowed
@@ -193,6 +196,7 @@ def build_hero_observations(
     health_fraction = np.divide(
         health, max_health, out=np.zeros_like(health), where=own_health_valid
     ).clip(0, 1)
+    # 对第 3 队同时反转 X、Y，使两队都从己方基地朝敌方基地观察地图。
     direction = np.where(teams == 3, -1, 1)
     self_xy = np.where(own_xy_valid[..., None], xy * direction[None, :, None], 0)
     self_xy_valid = np.broadcast_to(own_xy_valid[..., None], self_xy.shape).copy()
@@ -250,6 +254,7 @@ def build_hero_observations(
             "last_seen_y",
         ).T.reshape(7, -1, opponents.size)
         visible = shown == 1
+        # 敌人隐藏时只能使用当时已经记录的最后可见点，不能从全局状态表补坐标。
         previous = (
             (shown == 0)
             & np.isfinite(tick)
@@ -272,6 +277,7 @@ def build_hero_observations(
 
         if souls is not None:
             target_souls = souls[:, allies]
+            # 以己方六人的平均经济为基准。任一队友数据缺失时，该帧不计算队内相对经济。
             economy_valid = (np.isfinite(target_souls) & (target_souls >= 0)).all(axis=1)
             mean_souls = target_souls.mean(axis=1, keepdims=True)
             relative_souls = (target_souls - mean_souls) / np.maximum(mean_souls, 1)

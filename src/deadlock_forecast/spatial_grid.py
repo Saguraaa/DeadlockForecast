@@ -43,6 +43,7 @@ def render_grid(window: dict, size: int = 64) -> tuple[np.ndarray, np.ndarray]:
     def paint(layer, xy, known, present):
         # Omit invalid positions rather than pinning them to the edge or origin.
         inside = (np.abs(xy) <= WORLD_HALF_EXTENT).all(axis=-1)
+        # 已知建筑被摧毁时，该层可有效但没有对应亮点。掩码区分这种情况和整层未知。
         valid[:, layer] = (known & (~present | inside)).any(axis=1)
         time, slot = np.nonzero(known & present & inside)
         points = xy[time, slot] * (1, -1)
@@ -50,6 +51,7 @@ def render_grid(window: dict, size: int = 64) -> tuple[np.ndarray, np.ndarray]:
         col, row = cells.astype(np.intp).clip(0, size - 1).T
         values[time, layer, row, col] = 1
 
+    # 兵线和营地先投影到观察者视角。索引 7 预留给清营时间，本版始终屏蔽。
     for layer, xy, known, present in map_points(
         lanes,
         lane_mask,
@@ -63,6 +65,7 @@ def render_grid(window: dict, size: int = 64) -> tuple[np.ndarray, np.ndarray]:
     # The positions in _ROUTES are defined in team-2 world coordinates.
     routes = np.array([_ROUTES[lane] for lane in lane_ids])
     if lane_ids == (6, 4, 1):
+        # 第 3 队视角旋转 180 度，同时反转路径上的地标顺序，使路径仍从己方基地指向敌方。
         routes = -routes[:, ::-1]
     for layer, landmark in enumerate((2, 3, 1, 4), start=2):
         field = LANE_FEATURES.index(GRID_CHANNELS[layer])

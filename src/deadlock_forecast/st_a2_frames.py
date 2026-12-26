@@ -57,6 +57,7 @@ def _pack_grid(grid, frames):
     if (counts < 1).any() or (counts > _MAX_COUNT[layer]).any() or (counts % 1).any():
         raise ValueError("Sparse grid must contain integer occupancy counts")
     packed = np.zeros((len(frames), int(_SLOTS[-1])), dtype=np.int16)
+    # 用一个整数保存格内数量和位置。除以 4096 的商为数量，余数为格子编号，零表示空槽。
     packed[frame, _SLOTS[layer] + within] = (counts * _CELLS + y * GRID_SIZE + x).astype(np.int16)
     return packed
 
@@ -90,6 +91,7 @@ class _FrameCache:
 
     def _store_observer(self, frames, hero, sources, offset):
         times = frames["times"]
+        # 从末端向前覆盖尚未缓存的帧。同一观察者的重叠窗口只保存一份公共帧。
         remaining = np.ones(len(sources), dtype=bool)
         while remaining.any():
             end = sources[np.flatnonzero(remaining)[-1]]
@@ -118,6 +120,7 @@ class _FrameCache:
 
     def _inputs(self, source):
         packed = self._gather(self.grid_cells, source).long()
+        # 根据格子编号和通道恢复稠密地图。填充槽写入已禁用的清营时间通道，避免覆盖有效格子。
         locations = torch.where(
             packed == 0, self.padding, packed.remainder(_CELLS) + self.layers * _CELLS
         )
@@ -141,6 +144,7 @@ class _FrameCache:
     def projected(self, indices, encoder: STEncoder):
         """Project distinct observations once per batch, then restore each window."""
         source, observer = self._rows(indices)
+        # 逐帧卷积和英雄投影不依赖窗口起点。先处理去重后的帧，重建窗口后再做时间注意力。
         distinct, inverse = source.unique(return_inverse=True)
         inverse = inverse.to(self.device, non_blocking=True)
         tokens, bias = encoder.frame_inputs(self._inputs(distinct.unsqueeze(0)))
@@ -158,6 +162,7 @@ def build_cache(root, rows: pl.DataFrame, *, device, progress) -> _FrameCache:
     decisions = rows.select("match_id", "hero_id", "frame_index", "decision_s").with_row_index()
     # Precompute the storage size with clocks alone. The full replay archives
     # are then decoded once each, with one observer's indices in host memory.
+    # 缓存第 0 行保留给缺帧，真实回放的第 0 帧也会分配非零索引。
     size = 1
     for (match,), game in decisions.group_by("match_id"):
         times = _load_clock(root, match, cohorts[match])
@@ -172,6 +177,7 @@ def build_cache(root, rows: pl.DataFrame, *, device, progress) -> _FrameCache:
     processed = 0
     for (match,), game in decisions.group_by("match_id"):
         frames = _load_frames(root, match, cohorts[match])
+        # 同一场的不同玩家能看到的信息可能不同，只在同一个观察者的窗口之间共享帧。
         for (hero,), observer in game.group_by("hero_id"):
             needed = _decisions(frames["times"], observer)
             sources, ids = np.unique(needed, return_inverse=True)

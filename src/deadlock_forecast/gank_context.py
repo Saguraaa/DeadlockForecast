@@ -12,6 +12,7 @@ Point = tuple[float, float]
 
 @dataclass(frozen=True)
 class GankRules:
+    # 这些时间、距离和伤害阈值供离线标注使用，与桌面端按预测分数触发的提醒阈值相互独立。
     pair_gap_s: float = 8.0
     join_s: float = 6.0
     position_age_s: float = 0.75
@@ -127,6 +128,7 @@ class ReplayContext:
         self.map_lanes = {lane for lane, _, _ in route}
 
     def state(self, hero: int, tick: int, second: float) -> State | None:
+        # 只读取指定 tick 及以前的最近状态。位置记录过旧时保留未知，避免跨越观测空缺。
         i = bisect_right(self.state_ticks[hero], tick) - 1
         if i >= 0:
             sample_s, state = self.states[hero][i]
@@ -154,6 +156,7 @@ class ReplayContext:
         local = self.wave_seconds.get(sec, ())
         distances = {}
         active = set()
+        # 优先用附近兵线和存活守卫定位。如果无法唯一确定所在路线，再比较到各条路线的距离。
         for lane, unit in local:
             distance = hypot(point[0] - unit[0], point[1] - unit[1])
             if distance <= self.rules.wave_radius:

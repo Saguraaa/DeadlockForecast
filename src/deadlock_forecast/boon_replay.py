@@ -93,6 +93,7 @@ def summary_times(demo: Demo) -> dict[tuple[str, int, int], int | None]:
 
 
 def read_buildings(demo: Demo, troopers: pl.DataFrame) -> pl.DataFrame:
+    # 守卫和四足来自不同实体表，分别用末次存活和首次归零记录核对比赛摘要中的摧毁时间。
     guardians = troopers.filter(pl.col("trooper_type") == "trooper_boss")
     walkers = demo.objectives.filter(pl.col("objective_type") == "walker")
     summary = summary_times(demo)
@@ -156,6 +157,7 @@ def read_buildings(demo: Demo, troopers: pl.DataFrame) -> pl.DataFrame:
 
 def sample_ticks(demo):
     """First tick at each half-second of play, ignoring pauses."""
+    # 以未暂停的比赛时钟跨过半秒边界为准，避免回放暂停期间重复采样。
     ticks = []
     for tick in range(demo.game_start_tick, demo.game_over_tick + 1):
         if demo.tick_to_match_seconds(tick) >= len(ticks) / 2:

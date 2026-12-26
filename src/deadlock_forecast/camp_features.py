@@ -24,6 +24,7 @@ def lethal_hits(live: pl.DataFrame, damage: pl.DataFrame) -> pl.DataFrame:
         .agg(pl.col("damage").sum())
         .sort("tick")
     )
+    # 逐实体向过去查最近的正血量。若伤害与存活记录同一时刻出现，以存活记录为准。
     observations = live.select("entity_id", "health", "tick", last=pl.col("tick")).sort("tick")
     return (
         attacks.join_asof(
@@ -72,6 +73,7 @@ def build_camp_features(neutrals, damage, frame_ticks):
         if not np.isfinite(spawn).all() or np.linalg.norm(spawn - center, axis=1).max() > 700:
             raise ValueError("Non-local or invalid neutral spawn group")
         xy[j] = center
+        # 只从首次刷新开始标记营地状态已知。组内任一野怪仍存活就点亮营地，模型不接收其血量。
         known[:, j] = times >= group["tick"][0]
         for entity in group["entity_id"]:
             alive = life_ticks[entity]

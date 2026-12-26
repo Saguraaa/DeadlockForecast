@@ -17,6 +17,7 @@ OBSERVATION_COLUMNS = (*SCORE_KEYS, "decision_s", "cohort")
 
 def index_observations(rows_list):
     """Map row positions to deduplicated public observations without reordering rows."""
+    # 同一决策可能在多轮出现。只合并观测，按原行序保留各轮索引，标签和权重由各轮独立读取。
     observations = [rows.select(OBSERVATION_COLUMNS) for rows in rows_list]
     unique = pl.concat(observations, how="vertical_relaxed").unique(maintain_order=True)
     if any(unique.null_count().row(0)) or not unique["decision_s"].is_finite().all():
@@ -35,10 +36,12 @@ def index_observations(rows_list):
 
 
 def weighted_bce(logits, labels, weights):
+    # 先逐样本计算二元交叉熵，再乘事件权重。权重已在抽样阶段归一化，这里按样本数取平均。
     return (F.binary_cross_entropy_with_logits(logits, labels, reduction="none") * weights).mean()
 
 
 def optimizer_for(model):
+    # 校验可训练参数和 Dropout 的状态，防止加载权重后意外解冻编码器前部。
     block = list(model.encoder.blocks[-1].parameters())
     head = list(model.head.parameters())
     trainable = {id(param) for param in model.parameters() if param.requires_grad}
@@ -49,6 +52,7 @@ def optimizer_for(model):
         raise ValueError("Frozen encoder layers must stay in eval mode")
     if not model.head.training or not model.encoder.blocks[-1].training:
         raise ValueError("A2 head and fourth spatiotemporal block must be in train mode")
+    # 新分类头使用 1e-3，已预训练的末块使用 1e-5，限制微调初期对原表示的改动。
     return torch.optim.AdamW(
         [{"params": head, "lr": LEARNING_RATE}, {"params": block, "lr": A2_BLOCK_LR}]
     )
@@ -58,6 +62,7 @@ def fit_batch(model, optimizer, cache, indices, labels, weights, device, micro_b
     batch_rows = len(indices)
     if batch_rows == 0 or len(labels) != batch_rows or len(weights) != batch_rows:
         raise ValueError("Effective batch inputs must contain the same nonzero row count")
+    # 一个有效批量只清零和更新一次。拆分微批次可以降低每次反向传播的显存峰值。
     optimizer.zero_grad(set_to_none=True)
     loss_total = torch.zeros((), device=device)
     for start in range(0, batch_rows, micro_batch_size):
@@ -65,11 +70,13 @@ def fit_batch(model, optimizer, cache, indices, labels, weights, device, micro_b
         logits = model(cache.batch(indices[micro]))
         micro_labels = labels[micro].to(device)
         loss = weighted_bce(logits, micro_labels, weights[micro].to(device))
+        # 微批损失是均值，按实际行数占比累加梯度，避免最后一个较小的微批次被赋予过高权重。
         scaled = loss * (len(micro_labels) / batch_rows)
         scaled.backward()
         loss_total += scaled.detach()
     if not loss_total.isfinite().item():
         raise ValueError("A2 effective-batch loss is not finite")
+    # 阈值为正无穷，只检查梯度范数是否有限，不缩放正常梯度。
     torch.nn.utils.clip_grad_norm_(
         [p for p in model.parameters() if p.requires_grad], float("inf"), error_if_nonfinite=True
     )
@@ -95,6 +102,7 @@ def fit_epoch(
     model.train()
     labels = torch.tensor(rows["will_be_attacked"].to_numpy(), dtype=torch.float32)
     weights = torch.tensor(rows["loss_weight"].to_numpy(), dtype=torch.float32)
+    # 用同一排列提取观测、标签和权重，保持三者一一对应。
     order = torch.randperm(rows.height, generator=generator)
     total = torch.zeros((), device=device)
     started = perf_counter()
@@ -125,6 +133,7 @@ def fit_epoch(
 
 
 def projected_logits(model, cache, indices, device):
+    # 重叠窗口共享逐帧投影，各窗口仍单独计算因果注意力，保留各自的历史范围。
     tokens, bias, mask, observer = cache.projected(indices, model.encoder)
     final = model.encoder.encode_window(tokens, bias, mask)[:, -1]
     return model.head(final[torch.arange(final.shape[0], device=device), observer]).squeeze(-1)
@@ -135,6 +144,7 @@ def score_rows(model, cache, indices, rows, device, batch_size, progress=None):
     if len(indices) != rows.height or not rows.height:
         raise ValueError("Validation rows and observation indices must align")
     model.eval()
+    # 相邻时刻的窗口重叠较多，排序后可复用更多帧。写回时用原行号对齐验证标签。
     order = rows.select(SCORE_KEYS).with_row_index("row").sort(SCORE_KEYS)["row"].cast(pl.Int64)
     positions = torch.from_numpy(order.to_numpy().copy())
     scores = torch.empty(rows.height, dtype=torch.float32)
@@ -158,6 +168,7 @@ def score_rows(model, cache, indices, rows, device, batch_size, progress=None):
 @torch.inference_mode()
 def check_observations(root, model, cache, rows, indices, device):
     model.eval()
+    # 以直接读取的窗口为参照，逐项验证稀疏缓存还原的输入，再比较两种推理路径的分数。
     batch = next(iter(DataLoader(DefenseDataset(root, rows), batch_size=rows.height)))
     batch_keys = list(zip(*(batch.pop(key).tolist() for key in SCORE_KEYS), strict=True))
     if batch_keys != rows.select(SCORE_KEYS).rows():

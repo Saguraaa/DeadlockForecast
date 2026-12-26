@@ -92,6 +92,8 @@ def _movement(hit: Hit, context: ReplayContext, kills: KillIndex) -> Movement:
     a_fixed = dist(attacker.xy, v)
     v_fixed = dist(a, victim.xy)
     prior = dist(a, v)
+    # 分别将受击者固定在起点和终点，取两种情况下攻击者造成的距离缩短量的平均值。
+    # 这样可以区分主动接近目标与目标自己走近攻击者。
     attacker_closure = (prior - a_fixed + v_fixed - current) / 2
     victim_closure = prior - current - attacker_closure
     separated = sum(
@@ -407,6 +409,7 @@ def _assess(opening: Opening, combat: NearbyCombat, kills: KillIndex) -> dict:
     ally_count = sum(context.teams[h] == context.teams[hit.attacker] for h in active)
     enemy_count = len(active) - ally_count
     state = opening.victim_state
+    # 以首轮伤害占受击者最大生命值的比例衡量威胁。这些事后证据只用于离线标注。
     incoming = [
         item
         for item in opening.segment.hits
@@ -423,6 +426,8 @@ def _assess(opening: Opening, combat: NearbyCombat, kills: KillIndex) -> dict:
         and movement.current <= rules.fight_radius
         and movement.separated >= 2
     )
+    # 攻击者即使进入已有团战，也可能形成新增威胁。确认其刚赶到且此前未与目标交火后，
+    # 跳过原战场转火的判别，仍需检查先手与伤害证据。
     reinforcement = (
         engagement.local_fight_role == "arrival"
         and entered
@@ -590,6 +595,7 @@ def label_match_v2(
     threat_context = _ThreatContext(context)
     evidence = {}
     openings = []
+    # 先逐个判断进攻者的来向与交战历史，再按受击者合并同期威胁，避免把原对手一并算作增援。
     for segment in segments:
         opening = _opening(segment, context, kill_index)
         hit = opening.hit
@@ -622,6 +628,7 @@ def label_match_v2(
             reason = "近期有持续分离和重新接近，首轮伤害显示可独立归因的新威胁"
         death = kill_index.next_death(hit.victim, hit.tick) if died else None
         death_key = (hit.victim, death.tick) if death else None
+        # 同一受击者的重叠事件或同一次死亡只归入最早正例，后续冲突记录保留为不确定。
         if label == "gank":
             if hit.second <= positive_ends.get(hit.victim, -float("inf")) or (
                 death_key in positive_deaths

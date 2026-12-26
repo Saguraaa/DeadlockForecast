@@ -30,6 +30,7 @@ def build_frames(
     times = minimap["match_s"].unique().sort().to_numpy().astype(np.float64)
     if not times.size:
         raise ValueError("Empty minimap clock")
+    # 按队伍和英雄编号统一索引，保存每个观察者对各目标的独立视野。
     ordered = roster.sort("team_num", "hero_id")
     hero_ids = ordered["hero_id"].to_numpy().astype(np.int64)
     teams = ordered["team_num"].to_numpy().astype(np.int8)
@@ -172,12 +173,14 @@ def slice_window(
     observer = positions.item()
     teams = frames["team_nums"]
     slots = np.arange(teams.size)
+    # 切片先放本人，再排队友和敌人。兵线、建筑和营地也要与该玩家所属队伍的方向一致。
     order = np.r_[
         observer,
         slots[(teams == teams[observer]) & (slots != observer)],
         slots[teams != teams[observer]],
     ]
     team_index = np.flatnonzero(frames["observer_teams"] == teams[observer]).item()
+    # 第一个时刻为决策前 29.5 秒。每个时刻只向前查找最近观测，间隔达到半秒就标为缺帧。
     target_times = times[frame_index] - FRAME_SECONDS * np.arange(WINDOW_FRAMES - 1, -1, -1)
     history = np.searchsorted(times[: frame_index + 1], target_times, side="right") - 1
     observed = (history >= 0) & (target_times - times[history.clip(min=0)] < FRAME_SECONDS)
@@ -205,6 +208,7 @@ def slice_window(
     ):
         values, valid = frames[values_key], frames[mask_key]
         if values_key == "heroes":
+            # 固定观察者这一维，再从其视角读取所有目标，避免误用敌人自己的全量状态。
             values = values[history[:, None], observer, order]
             valid = valid[history[:, None], observer, order]
         elif values_key == "lanes":

@@ -57,6 +57,7 @@ def map_points(lanes, lane_mask, lane_ids, camp_xy=None, camp_available=None, ca
     for side in (0, 1):
         progress = lanes[..., side].astype(np.float64)
         known = lane_mask[..., side] & np.isfinite(progress) & (progress >= 0) & (progress <= 1)
+        # 两边的进度都从各自基地量起。把敌方进度反向，才能在同一条路线坐标轴上插值。
         fraction = np.where(known, 1 - progress if side else progress, 0.0)
         xy = np.empty((length, 3, 2), dtype=np.float64)
         for j, route in enumerate(routes):
@@ -81,6 +82,7 @@ def map_points(lanes, lane_mask, lane_ids, camp_xy=None, camp_available=None, ca
             or not np.isfinite(camp_xy).all()
         ):
             raise ValueError("Invalid camp coordinates or shape")
+        # 野怪营地与兵线采用同一观察方向。保留已知状态与实际存活两种标记，区分未知和已清空。
         centers[:count] = -camp_xy if rotated else camp_xy
         known[:, :count] = camp_mask
         present[:, :count] = camp_mask & camp_available
